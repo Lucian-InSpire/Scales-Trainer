@@ -88,6 +88,7 @@
   .wk.inscale{background:var(--note);color:#fff}
   .bk.inscale{background:var(--accent);color:#fff}
   .wk.root,.bk.root{outline:3px solid var(--navy);outline-offset:-3px}
+  .wk:focus-visible,.bk:focus-visible{outline:3px solid var(--accent-2);outline-offset:-3px;z-index:6}
   .badge{position:absolute;top:6px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;font-size:10px;
     font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 3px;z-index:4}
   .bk .badge{top:4px;background:#fff;color:var(--bkey)}
@@ -499,10 +500,37 @@ function makeKeyboard(el,onKey){
     b.addEventListener('pointerdown',e=>{e.preventDefault();onKey(bm,b);});
     el.appendChild(b);keyEls[bm]=b;
   });
+  // keyboard / switch access: roving tabindex, arrow-key navigation, Enter or Space to play
+  const ordered=Object.keys(keyEls).map(Number).sort((a,b)=>a-b);
+  el.setAttribute('role','group');el.setAttribute('aria-label','Piano keyboard');
+  ordered.forEach((m,i)=>{const e=keyEls[m];e.setAttribute('role','button');e.setAttribute('aria-label',ariaNote(m));e.tabIndex=i===0?0:-1;});
+  el.addEventListener('keydown',ev=>{
+    const idx=ordered.indexOf(Number(ev.target.dataset&&ev.target.dataset.midi));
+    if(idx<0)return;
+    if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();onKey(ordered[idx],keyEls[ordered[idx]]);return;}
+    let next=-1;
+    if(ev.key==='ArrowRight')next=Math.min(ordered.length-1,idx+1);
+    else if(ev.key==='ArrowLeft')next=Math.max(0,idx-1);
+    else if(ev.key==='Home')next=0;
+    else if(ev.key==='End')next=ordered.length-1;
+    else return;
+    ev.preventDefault();
+    keyEls[ordered[idx]].tabIndex=-1;
+    const t=keyEls[ordered[next]];t.tabIndex=0;t.focus();
+  });
   return {keyEls,el};
 }
 
 function noteName(m){return SHARP_NAMES[m%12]+(Math.floor(m/12)-1);}
+function ariaNote(m){return SHARP_NAMES[m%12].replace('\u266f',' sharp')+' '+(Math.floor(m/12)-1);}
+/* single place to clear key state, used by every mode */
+function resetKeys(kb){
+  Object.values(kb.keyEls).forEach(e=>{
+    e.classList.remove('inscale','root','ok','err','playing');
+    const b=e.querySelector('.badge'); if(b) b.remove();
+    const l=e.querySelector('.lbl'); if(l) l.style.visibility='';
+  });
+}
 
 let kb1=makeKeyboard(document.getElementById('kb1'),(m,el)=>{tone(m,ac().currentTime,.6);flash(el);});
 function flash(el){el.classList.add('playing');setTimeout(()=>el.classList.remove('playing'),300);}
@@ -523,18 +551,13 @@ function renderExplore(){
   renderTheory(s);
 }
 function highlightKeyboard(kb,s){
-  Object.values(kb.keyEls).forEach(e=>{e.classList.remove('inscale','root');const b=e.querySelector('.badge');if(b)b.remove();const l=e.querySelector('.lbl');if(l)l.style.visibility='';});
-  // allow a short delay for black keys (rAF) on first render
-  const apply=()=>{
-    s.notes.forEach((n,i)=>{
-      if(i===s.notes.length-1 && n.midi>84)return;
-      const e=kb.keyEls[n.midi];if(!e)return;
-      e.classList.add('inscale');if(i===0)e.classList.add('root');
-      if(!e.querySelector('.badge')){const b=document.createElement('span');b.className='badge';b.textContent=n.deg;e.appendChild(b);}
-      const l=e.querySelector('.lbl');if(l)l.style.visibility='hidden';
-    });
-  };
-  apply();setTimeout(apply,60);
+  resetKeys(kb);
+  s.notes.forEach((n,i)=>{
+    const e=kb.keyEls[n.midi];if(!e)return;
+    e.classList.add('inscale');if(i===0)e.classList.add('root');
+    if(!e.querySelector('.badge')){const b=document.createElement('span');b.className='badge';b.textContent=n.deg;e.appendChild(b);}
+    const l=e.querySelector('.lbl');if(l)l.style.visibility='hidden';
+  });
 }
 function renderTheory(s){
   const T=s.type, rows=[]; const tName=tonicName(s.pc,s.minorish);
@@ -645,6 +668,9 @@ document.getElementById('playBoth').addEventListener('click',()=>playScale('both
 /* ============================ Tabs ============================ */
 document.querySelectorAll('.tab').forEach(t=>{
   t.addEventListener('click',()=>{
+    // leaving a live game: stop the round clock so you can't lose a life while looking elsewhere
+    const leaving=document.querySelector('.tab[aria-selected="true"]');
+    if(leaving&&leaving.dataset.tab==='game'&&t.dataset.tab!=='game'&&gameReady&&G.running){stopTimer();}
     document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected','false'));
     t.setAttribute('aria-selected','true');
     document.querySelectorAll('.panelwrap').forEach(p=>p.classList.remove('active'));
@@ -663,18 +689,17 @@ function newPractice(){
   const id=PRACTICE_TYPES[Math.floor(Math.random()*PRACTICE_TYPES.length)];
   const pc=Math.floor(Math.random()*12);
   pScale=buildScale(id,pc);pStep=0;
-  Object.values(kb2.keyEls).forEach(e=>{e.classList.remove('inscale','root','ok','err');const b=e.querySelector('.badge');if(b)b.remove();const l=e.querySelector('.lbl');if(l)l.style.visibility='';});
+  resetKeys(kb2);
   document.getElementById('pPrompt').innerHTML='Build <b>'+tonicName(pc,pScale.minorish)+' '+pScale.type.label+'</b> \u2014 tap the notes going up';
   document.getElementById('pFb').textContent='';document.getElementById('pFb').className='fb';
   const prog=document.getElementById('pProgress');prog.innerHTML='';
   pScale.notes.forEach((n,i)=>{const d=document.createElement('div');d.className='dot'+(i===0?' cur':'');prog.appendChild(d);});
 }
 function practiceClick(m,el){
-  if(!pScale)return;const target=pScale.notes[pStep];
+  if(!pScale)return;
   tone(m,ac().currentTime,.5);
-  if(m===target.midi || (m%12===target.midi%12 && pStep===0)){
-    // accept exact midi (octave-correct) progression
-  }
+  if(pStep>=pScale.notes.length)return; // scale already finished - just sound the note
+  const target=pScale.notes[pStep];
   if(m===target.midi){
     el.classList.add('ok');const b=document.createElement('span');b.className='badge';b.textContent=target.deg;el.appendChild(b);
     const dots=document.querySelectorAll('#pProgress .dot');dots[pStep].classList.remove('cur');dots[pStep].classList.add('done');
@@ -706,36 +731,11 @@ function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random
 function uniqOpts(correct,pool){const set=[correct];shuffle(pool);for(const p of pool){if(set.length>=4)break;if(!set.includes(p))set.push(p);}return shuffle(set);}
 function newQuestion(){
   qAnswered=false;document.getElementById('qNext').disabled=true;
-  const kind=Math.floor(Math.random()*4);let q='',correct='',opts=[];
-  const pc=Math.floor(Math.random()*12);
-  if(kind===0){ // sharps/flats in a major key
-    const sp=spell7(tonic(pc,false),[0,2,4,5,7,9,11]);const ks=keySig(sp);
-    q='How many sharps or flats are in '+tonicName(pc,false)+' major?';
-    const sh=sp.filter(n=>n.includes('\u266f')).length, fl=sp.filter(n=>n.includes('\u266d')).length;
-    correct = sh?sh+' sharp'+(sh>1?'s':''):(fl?fl+' flat'+(fl>1?'s':''):'None');
-    opts=uniqOpts(correct,['None','1 sharp','2 sharps','3 sharps','4 sharps','1 flat','2 flats','3 flats','4 flats','5 flats']);
-  } else if(kind===1){ // relative minor
-    q='What is the relative minor of '+tonicName(pc,false)+' major?';
-    correct=tonicName((pc+9)%12,true)+' minor';
-    opts=uniqOpts(correct,[0,2,3,5,7,8,10].map(x=>tonicName((pc+x)%12,true)+' minor'));
-  } else if(kind===2){ // leading tone of harmonic minor
-    const sp=spell7(tonic(pc,true),[0,2,3,5,7,8,11]);
-    q='What is the leading tone (raised 7th) of '+tonicName(pc,true)+' harmonic minor?';
-    correct=sp[6];
-    opts=uniqOpts(correct,SHARP_NAMES.concat(FLAT_PC_NAME).filter((v,i,a)=>a.indexOf(v)===i));
-  } else { // which note is NOT in a major scale
-    const sp=spell7(tonic(pc,false),[0,2,4,5,7,9,11]);
-    const inPc=[0,2,4,5,7,9,11].map(o=>(pc+o)%12);
-    let outPc;do{outPc=Math.floor(Math.random()*12);}while(inPc.includes(outPc));
-    q='Which of these notes is NOT in '+tonicName(pc,false)+' major?';
-    correct=SHARP_NAMES[outPc];
-    const ins=shuffle(sp.slice()).slice(0,3);
-    opts=shuffle([correct].concat(ins));
-  }
-  document.getElementById('qText').textContent=q;
+  var t=makeTheoryQ(); // single source of truth, shared with the Game's quick-fire rounds
+  document.getElementById('qText').textContent=t.q;
   const box=document.getElementById('qOpts');box.innerHTML='';
-  opts.forEach(o=>{const b=document.createElement('button');b.className='opt';b.textContent=o;
-    b.addEventListener('click',()=>answer(b,o,correct));box.appendChild(b);});
+  t.opts.forEach(o=>{const b=document.createElement('button');b.className='opt';b.textContent=o;
+    b.addEventListener('click',()=>answer(b,o,t.correct));box.appendChild(b);});
 }
 function answer(btn,chosen,correct){
   if(qAnswered)return;qAnswered=true;qTotal++;
@@ -748,7 +748,7 @@ function answer(btn,chosen,correct){
 document.getElementById('qNext').addEventListener('click',newQuestion);
 
 /* ============================ Game ============================ */
-var gameReady=false, kb3=null;
+var gameReady=false, kb3=null, gPendingT=null;
 var STAR='\u2605', HEART='\u2665';
 var SHORT={major:'Major',naturalMinor:'Natural minor',harmonicMinor:'Harmonic minor',melodicMinor:'Melodic minor',
   dorian:'Dorian',phrygian:'Phrygian',lydian:'Lydian',mixolydian:'Mixolydian',locrian:'Locrian',
@@ -787,7 +787,7 @@ function initGame(){
   showMenu();
 }
 function showMenu(){
-  stopTimer();G.running=false;
+  stopTimer();gClearPending();G.running=false;
   document.getElementById('gPlay').style.display='none';
   document.getElementById('gEnd').style.display='none';
   document.getElementById('gMenu').style.display='';
@@ -810,6 +810,7 @@ function renderBadges(){
   document.getElementById('gBadges').innerHTML=h;
 }
 function startGame(){
+  gClearPending();
   G.timerOn=document.getElementById('gTimer').checked;
   G.livesOn=document.getElementById('gLives').checked;
   G.running=true;G.score=0;G.streak=0;G.mult=1;G.lives=3;G.round=0;G.maxRounds=10;
@@ -834,7 +835,10 @@ function genTask(level){
   var pc=keys[Math.floor(Math.random()*keys.length)];
   return {kind:kind,id:id,pc:pc,scale:buildScale(id,pc)};
 }
+function gClearPending(){if(gPendingT){clearTimeout(gPendingT);gPendingT=null;}}
+function gLater(fn,ms){gClearPending();gPendingT=setTimeout(function(){gPendingT=null;fn();},ms);}
 function nextRound(){
+  if(!G.running)return; // a transition queued before the run ended must not restart it
   clearFb();
   if(G.round>=G.maxRounds){return endGame();}
   if(G.livesOn&&G.lives<=0){return endGame();}
@@ -864,7 +868,7 @@ function renderBuild(task){
   document.getElementById('gReplay').style.display='none';
   document.getElementById('gBuildWrap').style.display='';
   document.getElementById('gPrompt').innerHTML='Build <b>'+tonicName(task.pc,task.scale.minorish)+' '+task.scale.type.label+'</b> \u2014 tap the notes going up';
-  Object.values(kb3.keyEls).forEach(function(e){e.classList.remove('inscale','root','ok','err');var b=e.querySelector('.badge');if(b)b.remove();var l=e.querySelector('.lbl');if(l)l.style.visibility='';});
+  resetKeys(kb3);
   G.roundSeq=task.scale.notes;G.step=0;
   var prog=document.getElementById('gProgress');prog.innerHTML='';
   task.scale.notes.forEach(function(n,i){var d=document.createElement('div');d.className='dot'+(i===0?' cur':'');prog.appendChild(d);});
@@ -907,15 +911,15 @@ function roundCorrect(){
   if(G.task.kind==='listen')G.listenStreak++;
   updateHud();flashFb('good','+'+pts+(G.mult>1?'   x'+G.mult+' streak!':''));
   checkBadges();gSave();
-  setTimeout(nextRound,800);
+  gLater(nextRound,800);
 }
 function roundWrong(msg){
   G.graded=true;stopTimer();
   G.streak=0;G.mult=1;G.wrongThisRun++;if(G.task.kind==='listen')G.listenStreak=0;
   if(G.livesOn)G.lives--;
   updateHud();flashFb('bad',msg||'Not quite');
-  if(G.livesOn&&G.lives<=0){setTimeout(endGame,950);return;}
-  setTimeout(nextRound,1150);
+  if(G.livesOn&&G.lives<=0){gLater(endGame,950);return;}
+  gLater(nextRound,1150);
 }
 function markMastery(id,pc){
   if(id==='major'){(G.mastered.major=G.mastered.major||{})[pc]=1;}
@@ -954,7 +958,7 @@ function timeUp(){
   roundWrong('Time!');
 }
 function endGame(){
-  stopTimer();if(!G.running)return;G.running=false;
+  stopTimer();gClearPending();if(!G.running)return;G.running=false;
   if(G.wrongThisRun===0&&G.round>=5&&!G.badges.flawless){G.badges.flawless=1;G.earnedThisRun.push('flawless');toast('Badge unlocked: '+BADGES.flawless);}
   var newBest=G.score>G.best;if(newBest)G.best=G.score;gSave();
   document.getElementById('gMenu').style.display='none';
@@ -973,11 +977,12 @@ function makeTheoryQ(){
   if(kind===0){var sp=spell7(tonic(pc,false),[0,2,4,5,7,9,11]);
     var sh=sp.filter(function(n){return n.includes('\u266f');}).length,fl=sp.filter(function(n){return n.includes('\u266d');}).length;
     var c=sh?sh+' sharp'+(sh>1?'s':''):(fl?fl+' flat'+(fl>1?'s':''):'None');
-    return {q:'How many sharps or flats are in '+tonicName(pc,false)+' major?',correct:c,opts:uniqOpts(c,['None','1 sharp','2 sharps','3 sharps','4 sharps','1 flat','2 flats','3 flats','4 flats','5 flats'])};}
+    var kpool=['None'];for(var k=1;k<=7;k++){kpool.push(k+' sharp'+(k>1?'s':''));kpool.push(k+' flat'+(k>1?'s':''));}
+    return {q:'How many sharps or flats are in '+tonicName(pc,false)+' major?',correct:c,opts:uniqOpts(c,kpool)};}
   if(kind===1){var c1=tonicName((pc+9)%12,true)+' minor';
     return {q:'Relative minor of '+tonicName(pc,false)+' major?',correct:c1,opts:uniqOpts(c1,[0,2,3,5,7,8,10].map(function(x){return tonicName((pc+x)%12,true)+' minor';}))};}
   if(kind===2){var sp2=spell7(tonic(pc,true),[0,2,3,5,7,8,11]),c2=sp2[6];
-    return {q:'Leading tone (raised 7th) of '+tonicName(pc,true)+' harmonic minor?',correct:c2,opts:uniqOpts(c2,SHARP_NAMES.concat(FLAT_PC_NAME).filter(function(v,i,a){return a.indexOf(v)===i;}))};}
+    return {q:'Leading tone (raised 7th) of '+tonicName(pc,true)+' harmonic minor?',correct:c2,opts:uniqOpts(c2,sp2.slice(0,6).concat(SHARP_NAMES).filter(function(v,i,a){return a.indexOf(v)===i&&v!==c2;}))};}
   var sp3=spell7(tonic(pc,false),[0,2,4,5,7,9,11]),inPc=[0,2,4,5,7,9,11].map(function(o){return (pc+o)%12;}),outPc;
   do{outPc=Math.floor(Math.random()*12);}while(inPc.indexOf(outPc)>=0);
   var c3=SHARP_NAMES[outPc];
@@ -989,7 +994,24 @@ var toastT=null;
 function toast(msg){var t=document.getElementById('gToast');t.textContent=msg;t.classList.add('show');if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('show');},2300);}
 
 /* ============================ MIDI keyboard input (Web MIDI API) ============================ */
-var midiAccess=null;
+var midiAccess=null, lastOnScreen=null, lastMidiTime=0;
+function pickOnScreen(pc,note){
+  // map an incoming MIDI note to the on-screen keyboard: prefer a note of the displayed scale.
+  // Start of a phrase anchors to the octave the player actually played; within a continuous run
+  // we follow the melodic contour, so scales stay faithful going up OR down (octave note included).
+  var cands=[];
+  document.querySelectorAll('#seq .seqnote').forEach(function(s){var mm=+s.dataset.midi;if((((mm%12)+12)%12)===pc)cands.push(mm);});
+  if(!cands.length){for(var m=60;m<=84;m++){if((((m%12)+12)%12)===pc&&kb1.keyEls[m])cands.push(m);}}
+  if(!cands.length)return 60+pc;
+  var now=(typeof performance!=='undefined'?performance.now():Date.now());
+  var anchor;
+  if(lastOnScreen===null || (now-lastMidiTime)>800){ var ref=note; while(ref>84)ref-=12; while(ref<60)ref+=12; anchor=ref; }
+  else anchor=lastOnScreen;
+  var best=cands[0];
+  for(var i=1;i<cands.length;i++){if(Math.abs(cands[i]-anchor)<Math.abs(best-anchor))best=cands[i];}
+  lastOnScreen=best; lastMidiTime=now;
+  return best;
+}
 function activeTab(){var t=document.querySelector('.tab[aria-selected="true"]');return t?t.dataset.tab:'explore';}
 function setMidiStatus(txt,on){document.getElementById('midiStatus').textContent=txt;document.getElementById('midiDot').classList.toggle('on',!!on);}
 function initMidiUI(){
@@ -1025,7 +1047,7 @@ function onMidiMessage(e){
 function midiNoteOn(note){
   var pc=((note%12)+12)%12, tab=activeTab();
   if(tab==='explore'){
-    var km=(note>=60&&note<=84&&kb1.keyEls[note])?note:60+pc;
+    var km=pickOnScreen(pc,note);
     var el=kb1.keyEls[km]; if(el) el.dispatchEvent(new Event('pointerdown',{bubbles:true}));
   } else if(tab==='practice'){
     if(!practiceReady||!pScale||!kb2||pStep>=pScale.notes.length)return;
